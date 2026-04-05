@@ -11,18 +11,34 @@
 #include <functional>
 #include <stdexcept>
 
+using Task = std::function<void()>;
+
+struct TaskWithPriority
+{
+    Task task;
+    int priority;
+
+    TaskWithPriority(Task task_, int priority_)
+        : task(task_), priority(priority_) {}
+
+    bool operator< (const TaskWithPriority & rhs) const
+            {
+        return priority < rhs.priority;
+    }
+};
+
 class ThreadPool {
 public:
     ThreadPool(size_t);
-    template<class F, class... Args>
-    auto enqueue(F&& f, Args&&... args) 
+    template<typename F, typename... Args>
+    auto enqueue(int priority,F&& f, Args&&... args) 
         -> std::future<typename std::result_of<F(Args...)>::type>;
     ~ThreadPool();
 private:
     // need to keep track of threads so we can join them
     std::vector< std::thread > workers;
     // the task queue
-    std::queue< std::function<void()> > tasks;
+    std::priority_queue< TaskWithPriority > tasks;
     
     // synchronization
     std::mutex queue_mutex;
@@ -34,21 +50,21 @@ private:
 inline ThreadPool::ThreadPool(size_t threads)
     :   stop(false)
 {
-    for(size_t i = 0;i<threads;++i)
+    for (size_t i = 0 ; i < threads ; ++i)
         workers.emplace_back(
             [this]
             {
                 for(;;)
                 {
-                    std::function<void()> task;
+                    Task task;
 
                     {
                         std::unique_lock<std::mutex> lock(this->queue_mutex);
                         this->condition.wait(lock,
                             [this]{ return this->stop || !this->tasks.empty(); });
-                        if(this->stop && this->tasks.empty())
+                        if (this->stop && this->tasks.empty())
                             return;
-                        task = std::move(this->tasks.front());
+                        task = std::move(this->tasks.top().task);
                         this->tasks.pop();
                     }
 
@@ -59,8 +75,8 @@ inline ThreadPool::ThreadPool(size_t threads)
 }
 
 // add new work item to the pool
-template<class F, class... Args>
-auto ThreadPool::enqueue(F&& f, Args&&... args) 
+template<typename F, typename... Args>
+auto ThreadPool::enqueue(int priority,F&& f, Args&&... args) 
     -> std::future<typename std::result_of<F(Args...)>::type>
 {
     using return_type = typename std::result_of<F(Args...)>::type;
@@ -74,10 +90,10 @@ auto ThreadPool::enqueue(F&& f, Args&&... args)
         std::unique_lock<std::mutex> lock(queue_mutex);
 
         // don't allow enqueueing after stopping the pool
-        if(stop)
+        if (stop)
             throw std::runtime_error("enqueue on stopped ThreadPool");
 
-        tasks.emplace([task](){ (*task)(); });
+        tasks.emplace([task](){ (*task)(); }, priority);
     }
     condition.notify_one();
     return res;
